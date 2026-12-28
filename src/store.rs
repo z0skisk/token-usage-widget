@@ -46,7 +46,32 @@ pub fn atomic_write(path: &Path, content: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+pub const ZOOM_MIN: f32 = 0.8;
+pub const ZOOM_MAX: f32 = 2.0;
+pub const DEFAULT_FONT: &str = "Segoe UI";
+pub const FONT_CHOICES: &[&str] = &["Segoe UI", "Bahnschrift", "Tahoma", "Arial", "Consolas"];
+
+pub fn clamp_zoom(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(ZOOM_MIN, ZOOM_MAX)
+    } else {
+        1.0
+    }
+}
+
+pub fn round_zoom(v: f32) -> f32 {
+    (clamp_zoom(v) * 100.0).round() / 100.0
+}
+
+pub fn normalize_font(s: &str) -> Option<&'static str> {
+    let trimmed = s.trim();
+    FONT_CHOICES
+        .iter()
+        .copied()
+        .find(|f| f.eq_ignore_ascii_case(trimmed))
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct WidgetConfig {
     pub x: Option<i32>,
     pub y: Option<i32>,
@@ -56,6 +81,8 @@ pub struct WidgetConfig {
     pub show_claude: bool,
     pub notify_recovery: bool,
     pub lang: Option<String>,
+    pub zoom: f32,
+    pub font: Option<String>,
 }
 
 impl Default for WidgetConfig {
@@ -69,6 +96,8 @@ impl Default for WidgetConfig {
             show_claude: true,
             notify_recovery: true,
             lang: None,
+            zoom: 1.0,
+            font: None,
         }
     }
 }
@@ -86,6 +115,12 @@ impl WidgetConfig {
         if !self.show_codex && !self.show_agy && !self.show_claude {
             self.show_codex = true;
         }
+        self.zoom = round_zoom(self.zoom);
+        self.font = self
+            .font
+            .as_deref()
+            .and_then(normalize_font)
+            .map(str::to_string);
     }
 
     fn parse_lang(val: Option<&Value>) -> Option<String> {
@@ -113,6 +148,16 @@ impl WidgetConfig {
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
             lang: Self::parse_lang(val.get("lang")),
+            zoom: val
+                .get("zoom")
+                .and_then(Value::as_f64)
+                .map(|v| round_zoom(v as f32))
+                .unwrap_or(1.0),
+            font: val
+                .get("font")
+                .and_then(Value::as_str)
+                .and_then(normalize_font)
+                .map(str::to_string),
         };
         cfg.normalize();
         cfg
@@ -128,6 +173,8 @@ impl WidgetConfig {
             "show_claude": self.show_claude,
             "notify_recovery": self.notify_recovery,
             "lang": self.lang,
+            "zoom": round_zoom(self.zoom),
+            "font": self.font,
         })
         .to_string()
     }
@@ -160,16 +207,23 @@ mod tests {
             show_claude: true,
             notify_recovery: false,
             lang: Some("vi".to_string()),
+            zoom: 1.25,
+            font: Some("Consolas".to_string()),
         };
         let encoded = cfg.to_json_string();
         assert_eq!(WidgetConfig::from_json_str(&encoded), cfg);
         assert_eq!(cfg.shown_mask(), [true, false, true]);
         assert_eq!(cfg.shown_count(), 2);
 
-        let en_cfg = WidgetConfig::from_json_str(r#"{"lang":"EN"}"#);
+        let en_cfg = WidgetConfig::from_json_str(r#"{"lang":"EN","zoom":0.5,"font":"bahnschrift"}"#);
         assert_eq!(en_cfg.lang.as_deref(), Some("en"));
-        let bad_lang = WidgetConfig::from_json_str(r#"{"lang":"fr"}"#);
-        assert_eq!(bad_lang.lang, None);
+        assert_eq!(en_cfg.zoom, ZOOM_MIN);
+        assert_eq!(en_cfg.font.as_deref(), Some("Bahnschrift"));
+
+        let bad = WidgetConfig::from_json_str(r#"{"lang":"fr","zoom":3.0,"font":"Comic Sans"}"#);
+        assert_eq!(bad.lang, None);
+        assert_eq!(bad.zoom, ZOOM_MAX);
+        assert_eq!(bad.font, None);
 
         let legacy = r#"{"x":10,"y":20,"topmost":true}"#;
         let parsed = WidgetConfig::from_json_str(legacy);
@@ -179,6 +233,8 @@ mod tests {
         assert_eq!(parsed.shown_mask(), [true, true, true]);
         assert!(parsed.notify_recovery);
         assert_eq!(parsed.lang, None);
+        assert_eq!(parsed.zoom, 1.0);
+        assert_eq!(parsed.font, None);
 
         let all_hidden = r#"{"show_codex":false,"show_agy":false,"show_claude":false}"#;
         let norm = WidgetConfig::from_json_str(all_hidden);
@@ -190,5 +246,7 @@ mod tests {
         assert_eq!(def.shown_mask(), [true, true, true]);
         assert!(def.notify_recovery);
         assert_eq!(def.lang, None);
+        assert_eq!(def.zoom, 1.0);
+        assert_eq!(def.font, None);
     }
 }

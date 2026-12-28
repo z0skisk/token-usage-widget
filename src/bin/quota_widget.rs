@@ -2,7 +2,9 @@
 
 use core::ffi::c_void;
 use quota_widget::model::{QuotaSnapshot, ToolQuota, ToolStatus, WindowQuota};
-use quota_widget::store::WidgetConfig;
+use quota_widget::store::{
+    clamp_zoom, normalize_font, round_zoom, WidgetConfig, DEFAULT_FONT, FONT_CHOICES, ZOOM_MIN,
+};
 use quota_widget::{fetch_selected, time};
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
@@ -20,12 +22,13 @@ use windows_sys::Win32::Graphics::Dwm::{
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateBitmap, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC,
-    DeleteObject, DrawTextW, EndPaint, GdiFlush, GetMonitorInfoW, InvalidateRect, MonitorFromPoint,
-    SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_NORMAL, FW_SEMIBOLD,
-    HBITMAP, HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS,
-    PAINTSTRUCT, RGBQUAD, SRCCOPY, TRANSPARENT,
+    DeleteObject, DrawTextW, EndPaint, EnumFontFamiliesExW, GdiFlush, GetDC, GetMonitorInfoW,
+    InvalidateRect, MonitorFromPoint, ReleaseDC, SelectObject, SetBkMode, SetTextColor, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DIB_RGB_COLORS, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
+    DT_VCENTER, FF_DONTCARE, FW_NORMAL, FW_SEMIBOLD, HBITMAP, HDC, HFONT, HGDIOBJ, LOGFONTW,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, RGBQUAD, SRCCOPY,
+    TEXTMETRICW, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{
@@ -38,7 +41,7 @@ use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
+    ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
 };
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconGetRect, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP,
@@ -52,15 +55,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SendMessageW,
     SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     TrackPopupMenu, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HTCAPTION, HWND_TOPMOST,
-    ICONINFO, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
-    MF_STRING, MF_UNCHECKED, MSG, SM_CXSMICON, SM_CXVIRTUALSCREEN, SM_CYSMICON, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
-    WM_DPICHANGED, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    ICONINFO, IDC_ARROW, IDC_HAND, IDC_SIZENWSE, MA_NOACTIVATE, MF_CHECKED, MF_GRAYED, MF_POPUP,
+    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SM_CXSMICON, SM_CXVIRTUALSCREEN, SM_CYSMICON,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CLOSE,
+    WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_NULL, WM_PAINT,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WINDOW_CLASS: &str = "QuotaWidgetWindow";
@@ -85,6 +88,11 @@ fn shown_indices(shown: [bool; 3]) -> Vec<usize> {
         idxs
     }
 }
+
+const RELOAD_X0: f32 = 216.0;
+const RELOAD_Y0: f32 = 10.0;
+const RELOAD_X1: f32 = 236.0;
+const RELOAD_Y1: f32 = 30.0;
 
 const PIN_X0: f32 = 240.0;
 const PIN_Y0: f32 = 10.0;
@@ -116,6 +124,22 @@ const CMD_SHOW_CLAUDE: u32 = 1007;
 const CMD_NOTIFY: u32 = 1008;
 const CMD_LANG_EN: u32 = 1009;
 const CMD_LANG_VI: u32 = 1010;
+const CMD_ZOOM_80: u32 = 1011;
+const CMD_ZOOM_100: u32 = 1012;
+const CMD_ZOOM_125: u32 = 1013;
+const CMD_ZOOM_150: u32 = 1014;
+const CMD_ZOOM_200: u32 = 1015;
+const CMD_FONT_BASE: u32 = 1020;
+
+const ZOOM_PRESETS: &[(u32, f32, &str)] = &[
+    (CMD_ZOOM_80, 0.8, "80%"),
+    (CMD_ZOOM_100, 1.0, "100%"),
+    (CMD_ZOOM_125, 1.25, "125%"),
+    (CMD_ZOOM_150, 1.5, "150%"),
+    (CMD_ZOOM_200, 2.0, "200%"),
+];
+
+const GRIP_SIZE: f32 = 16.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lang {
@@ -250,6 +274,8 @@ struct CliArgs {
     pinned: bool,
     hide: Option<[bool; 3]>,
     lang: Option<Lang>,
+    zoom: Option<f32>,
+    font: Option<&'static str>,
 }
 
 fn parse_hide_list(list: &str) -> [bool; 3] {
@@ -278,6 +304,8 @@ fn parse_args() -> CliArgs {
         pinned: false,
         hide: None,
         lang: None,
+        zoom: None,
+        font: None,
     };
     let mut i = 0;
     while i < args.len() {
@@ -305,6 +333,22 @@ fn parse_args() -> CliArgs {
                             out.scale = Some(v.clamp(0.5, 4.0));
                         }
                     }
+                    i += 1;
+                }
+            }
+            "--zoom" => {
+                if let Some(z) = args.get(i + 1) {
+                    if let Ok(v) = z.parse::<f32>() {
+                        if v.is_finite() {
+                            out.zoom = Some(round_zoom(v));
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            "--font" => {
+                if let Some(f) = args.get(i + 1) {
+                    out.font = normalize_font(f);
                     i += 1;
                 }
             }
@@ -692,8 +736,8 @@ impl Drop for DibSurface {
 struct FontGuard(HFONT);
 
 impl FontGuard {
-    unsafe fn segoe(px_height: i32, bold: bool) -> Self {
-        let face = wide("Segoe UI");
+    unsafe fn create(face_name: &str, px_height: i32, bold: bool) -> Self {
+        let face = wide(face_name);
         let weight = if bold { FW_SEMIBOLD } else { FW_NORMAL } as i32;
         let hfont = CreateFontW(
             -px_height.max(8),
@@ -712,6 +756,78 @@ impl FontGuard {
             face.as_ptr(),
         );
         Self(hfont)
+    }
+}
+
+unsafe extern "system" fn font_enum_proc(
+    _lf: *const LOGFONTW,
+    _tm: *const TEXTMETRICW,
+    _font_type: u32,
+    lparam: LPARAM,
+) -> i32 {
+    if lparam != 0 {
+        let found = &mut *(lparam as *mut bool);
+        *found = true;
+    }
+    0
+}
+
+fn is_font_installed(hdc: HDC, name: &str) -> bool {
+    let mut lf: LOGFONTW = unsafe { std::mem::zeroed() };
+    lf.lfCharSet = DEFAULT_CHARSET as u8;
+    fill_wide_buf(&mut lf.lfFaceName, name);
+    let mut found = false;
+    unsafe {
+        EnumFontFamiliesExW(
+            hdc,
+            &lf,
+            Some(font_enum_proc),
+            (&mut found as *mut bool) as LPARAM,
+            0,
+        );
+    }
+    found
+}
+
+fn installed_fonts() -> Vec<&'static str> {
+    let hdc = unsafe { GetDC(std::ptr::null_mut()) };
+    if hdc.is_null() {
+        return vec![DEFAULT_FONT];
+    }
+    let list: Vec<&'static str> = FONT_CHOICES
+        .iter()
+        .copied()
+        .filter(|name| is_font_installed(hdc, name))
+        .collect();
+    unsafe {
+        ReleaseDC(std::ptr::null_mut(), hdc);
+    }
+    if list.is_empty() {
+        vec![DEFAULT_FONT]
+    } else {
+        list
+    }
+}
+
+fn resolve_font(
+    cli: Option<&'static str>,
+    cfg: &WidgetConfig,
+    installed: &[&'static str],
+) -> &'static str {
+    if let Some(f) = cli {
+        if installed.contains(&f) {
+            return f;
+        }
+    }
+    if let Some(cfg_f) = cfg.font.as_deref().and_then(normalize_font) {
+        if installed.contains(&cfg_f) {
+            return cfg_f;
+        }
+    }
+    if installed.contains(&DEFAULT_FONT) {
+        DEFAULT_FONT
+    } else {
+        installed.first().copied().unwrap_or(DEFAULT_FONT)
     }
 }
 
@@ -921,6 +1037,229 @@ fn pin_hit_test(x: i32, y: i32, scale: f32) -> bool {
     fx >= PIN_X0 * scale && fx < PIN_X1 * scale && fy >= PIN_Y0 * scale && fy < PIN_Y1 * scale
 }
 
+fn reload_hit_test(x: i32, y: i32, scale: f32) -> bool {
+    let fx = x as f32;
+    let fy = y as f32;
+    fx >= RELOAD_X0 * scale
+        && fx < RELOAD_X1 * scale
+        && fy >= RELOAD_Y0 * scale
+        && fy < RELOAD_Y1 * scale
+}
+
+fn draw_reload_button(
+    pixels: &mut [u32],
+    buf_w: usize,
+    buf_h: usize,
+    ox: f32,
+    oy: f32,
+    scale: f32,
+    pal: &Palette,
+    loading: bool,
+    hovered: bool,
+) {
+    let bx0 = ox + RELOAD_X0 * scale;
+    let by0 = oy + RELOAD_Y0 * scale;
+    let bx1 = ox + RELOAD_X1 * scale;
+    let by1 = oy + RELOAD_Y1 * scale;
+    let radius = 5.0 * scale;
+    let stroke_w = 1.0 * scale.clamp(1.0, 1.5);
+
+    let icon_color = if loading {
+        fill_rounded_rect(
+            pixels,
+            buf_w,
+            buf_h,
+            bx0,
+            by0,
+            bx1,
+            by1,
+            radius,
+            pal.badge_bg,
+            1.0,
+        );
+        stroke_rounded_rect(
+            pixels,
+            buf_w,
+            buf_h,
+            bx0 + 0.5,
+            by0 + 0.5,
+            bx1 - 0.5,
+            by1 - 0.5,
+            radius,
+            stroke_w,
+            pal.border,
+            1.0,
+        );
+        if pal.dark_mode {
+            Rgb(120, 184, 255)
+        } else {
+            Rgb(24, 98, 210)
+        }
+    } else if hovered {
+        fill_rounded_rect(
+            pixels,
+            buf_w,
+            buf_h,
+            bx0,
+            by0,
+            bx1,
+            by1,
+            radius,
+            pal.badge_bg,
+            1.0,
+        );
+        stroke_rounded_rect(
+            pixels,
+            buf_w,
+            buf_h,
+            bx0 + 0.5,
+            by0 + 0.5,
+            bx1 - 0.5,
+            by1 - 0.5,
+            radius,
+            stroke_w,
+            pal.border,
+            1.0,
+        );
+        pal.text
+    } else {
+        pal.muted
+    };
+
+    let cx = (bx0 + bx1) * 0.5;
+    let cy = (by0 + by1) * 0.5;
+    let min_x = bx0.floor().max(0.0) as usize;
+    let max_x = bx1.ceil().min(buf_w as f32) as usize;
+    let min_y = by0.floor().max(0.0) as usize;
+    let max_y = by1.ceil().min(buf_h as f32) as usize;
+    let inv_s = 1.0 / scale.max(0.5);
+
+    if loading {
+        let dot_r = 1.35;
+        let dot_xs = [-4.2_f32, 0.0_f32, 4.2_f32];
+        for y in min_y..max_y {
+            let ly = (y as f32 + 0.5 - cy) * inv_s;
+            let row = y * buf_w;
+            for x in min_x..max_x {
+                let lx = (x as f32 + 0.5 - cx) * inv_s;
+                let mut d = f32::MAX;
+                for dx0 in dot_xs {
+                    let dx = lx - dx0;
+                    d = d.min((dx * dx + ly * ly).sqrt() - dot_r);
+                }
+                let cov = (0.5 - d * scale).clamp(0.0, 1.0);
+                if cov > 0.001 {
+                    pixels[row + x] = blend_pixel(pixels[row + x], icon_color, cov);
+                }
+            }
+        }
+        return;
+    }
+
+    // Circular arrow (RotateCw): arc leaves a gap in lower-right around angle 0.
+    let r = 4.5_f32;
+    let half_w = 0.72_f32;
+    let gap = 0.55_f32;
+    let tip_x = r * (-gap).cos();
+    let tip_y = r * (-gap).sin();
+    let tail_x = r * gap.cos();
+    let tail_y = r * gap.sin();
+
+    for y in min_y..max_y {
+        let ly = (y as f32 + 0.5 - cy) * inv_s;
+        let row = y * buf_w;
+        for x in min_x..max_x {
+            let lx = (x as f32 + 0.5 - cx) * inv_s;
+            let dist = (lx * lx + ly * ly).sqrt();
+            let angle = ly.atan2(lx);
+            let d_arc = if angle.abs() >= gap {
+                (dist - r).abs() - half_w
+            } else {
+                let dt = ((lx - tip_x).powi(2) + (ly - tip_y).powi(2)).sqrt();
+                let dl = ((lx - tail_x).powi(2) + (ly - tail_y).powi(2)).sqrt();
+                dt.min(dl) - half_w
+            };
+            let d_h1 = segment_sdf(lx, ly, tip_x, tip_y, tip_x, tip_y - 2.6) - half_w;
+            let d_h2 = segment_sdf(lx, ly, tip_x, tip_y, tip_x - 2.6, tip_y) - half_w;
+            let d_px = d_arc.min(d_h1).min(d_h2) * scale;
+            let cov = (0.5 - d_px).clamp(0.0, 1.0);
+            if cov > 0.001 {
+                pixels[row + x] = blend_pixel(pixels[row + x], icon_color, cov);
+            }
+        }
+    }
+}
+
+fn header_right_text(snapshot: Option<&QuotaSnapshot>, loading: bool, lang: Lang) -> String {
+    if let Some(s) = snapshot {
+        time::format_hhmm(s.fetched_at)
+    } else if loading {
+        match lang {
+            Lang::En => "Loading...".to_string(),
+            Lang::Vi => "Đang tải...".to_string(),
+        }
+    } else {
+        "--:--".to_string()
+    }
+}
+
+fn grip_hit_test(x: i32, y: i32, card_h: f32, eff_scale: f32) -> bool {
+    let fx = x as f32;
+    let fy = y as f32;
+    fx >= (CARD_W - GRIP_SIZE) * eff_scale
+        && fx < CARD_W * eff_scale
+        && fy >= (card_h - GRIP_SIZE) * eff_scale
+        && fy < card_h * eff_scale
+}
+
+fn draw_resize_grip(
+    pixels: &mut [u32],
+    buf_w: usize,
+    buf_h: usize,
+    ox: f32,
+    oy: f32,
+    card_h: f32,
+    scale: f32,
+    pal: &Palette,
+    hovered: bool,
+) {
+    let (color, opacity) = if hovered {
+        (pal.text, 0.85_f32)
+    } else {
+        (pal.muted, 0.55_f32)
+    };
+    let min_x = (ox + (CARD_W - GRIP_SIZE) * scale).floor().max(0.0) as usize;
+    let max_x = (ox + CARD_W * scale).ceil().min(buf_w as f32) as usize;
+    let min_y = (oy + (card_h - GRIP_SIZE) * scale).floor().max(0.0) as usize;
+    let max_y = (oy + card_h * scale).ceil().min(buf_h as f32) as usize;
+    let inv_s = 1.0 / scale.max(0.5);
+    let half_w = 0.62_f32;
+
+    let a1x = CARD_W - 11.5;
+    let a1y = card_h - 4.5;
+    let b1x = CARD_W - 4.5;
+    let b1y = card_h - 11.5;
+    let a2x = CARD_W - 7.5;
+    let a2y = card_h - 4.5;
+    let b2x = CARD_W - 4.5;
+    let b2y = card_h - 7.5;
+
+    for y in min_y..max_y {
+        let ly = (y as f32 + 0.5 - oy) * inv_s;
+        let row = y * buf_w;
+        for x in min_x..max_x {
+            let lx = (x as f32 + 0.5 - ox) * inv_s;
+            let d1 = segment_sdf(lx, ly, a1x, a1y, b1x, b1y) - half_w;
+            let d2 = segment_sdf(lx, ly, a2x, a2y, b2x, b2y) - half_w;
+            let d_px = d1.min(d2) * scale;
+            let cov = (0.5 - d_px).clamp(0.0, 1.0) * opacity;
+            if cov > 0.001 {
+                pixels[row + x] = blend_pixel(pixels[row + x], color, cov);
+            }
+        }
+    }
+}
+
 fn render_into_surface(
     surface: &mut DibSurface,
     snapshot: Option<&QuotaSnapshot>,
@@ -930,8 +1269,11 @@ fn render_into_surface(
     framed: bool,
     pinned: bool,
     pin_hovered: bool,
+    reload_hovered: bool,
+    grip_hovered: bool,
     shown: [bool; 3],
     lang: Lang,
+    font_face: &str,
 ) {
     let active = shown_indices(shown);
     let pal = Palette::for_theme(theme);
@@ -987,14 +1329,28 @@ fn render_into_surface(
         let pad_x = 16.0;
         let right_x = CARD_W - pad_x;
         let bar_x0 = 40.0;
-        let bar_x1 = 152.0;
+        let bar_x1 = 146.0;
         let bar_h = 7.0;
 
         // Header divider
         let div_h = scale.round().max(1.0) as i32;
         fill_rect_px(pixels, w, h, px(pad_x), py(36.0), px(right_x), py(36.0) + div_h, pal.divider);
 
+        draw_reload_button(pixels, w, h, ox, oy, scale, &pal, loading, reload_hovered);
         draw_pin_button(pixels, w, h, ox, oy, scale, &pal, pinned, pin_hovered);
+        if !pinned {
+            draw_resize_grip(
+                pixels,
+                w,
+                h,
+                ox,
+                oy,
+                card_height(active.len()),
+                scale,
+                &pal,
+                grip_hovered,
+            );
+        }
 
         let sections: [Option<&ToolQuota>; 3] = match snapshot {
             Some(s) => [Some(&s.codex), Some(&s.agy), Some(&s.claude)],
@@ -1055,11 +1411,11 @@ fn render_into_surface(
         GdiFlush();
         SetBkMode(surface.hdc, TRANSPARENT as i32);
 
-        let f_title = FontGuard::segoe(sc(13.0), true);
-        let f_tool = FontGuard::segoe(sc(12.5), true);
-        let f_body = FontGuard::segoe(sc(11.5), false);
-        let f_pct = FontGuard::segoe(sc(11.5), true);
-        let f_small = FontGuard::segoe(sc(10.5), false);
+        let f_title = FontGuard::create(font_face, sc(13.0), true);
+        let f_tool = FontGuard::create(font_face, sc(12.5), true);
+        let f_body = FontGuard::create(font_face, sc(11.5), false);
+        let f_pct = FontGuard::create(font_face, sc(11.5), true);
+        let f_small = FontGuard::create(font_face, sc(10.5), false);
 
         let (title_txt, loading_txt, row_labels) = match lang {
             Lang::En => ("Quota", "Loading...", ["5h", "7d"]),
@@ -1074,25 +1430,19 @@ fn render_into_surface(
             title_txt,
             px(pad_x),
             py(10.0),
-            px(138.0),
+            px(112.0),
             py(31.0),
             DT_LEFT,
         );
-        let header_right = if loading {
-            loading_txt.to_string()
-        } else if let Some(s) = snapshot {
-            time::format_hhmm(s.fetched_at)
-        } else {
-            "--:--".to_string()
-        };
+        let header_right = header_right_text(snapshot, loading, lang);
         draw_text(
             surface.hdc,
             f_small.0,
             pal.muted,
             &header_right,
-            px(140.0),
+            px(114.0),
             py(10.0),
-            px(234.0),
+            px(210.0),
             py(31.0),
             DT_RIGHT,
         );
@@ -1110,7 +1460,7 @@ fn render_into_surface(
                 name,
                 px(pad_x),
                 py(sec_y),
-                px(140.0),
+                px(128.0),
                 py(sec_y + 18.0),
                 DT_LEFT,
             );
@@ -1157,7 +1507,7 @@ fn render_into_surface(
                         f_small.0,
                         pal.muted,
                         &age,
-                        px(140.0),
+                        px(130.0),
                         py(sec_y),
                         px(right_x),
                         py(sec_y + 18.0),
@@ -1195,9 +1545,9 @@ fn render_into_surface(
                             f_pct.0,
                             pct_color,
                             &pct_str,
-                            px(bar_x1 + 6.0),
+                            px(152.0),
                             py(ry0),
-                            px(196.0),
+                            px(192.0),
                             py(ry1),
                             DT_RIGHT,
                         );
@@ -1211,7 +1561,7 @@ fn render_into_surface(
                                 f_small.0,
                                 pal.muted,
                                 &rem,
-                                px(200.0),
+                                px(196.0),
                                 py(ry0),
                                 px(right_x),
                                 py(ry1),
@@ -1225,9 +1575,9 @@ fn render_into_surface(
                             f_body.0,
                             pal.muted,
                             "--",
-                            px(bar_x1 + 6.0),
+                            px(152.0),
                             py(ry0),
-                            px(196.0),
+                            px(192.0),
                             py(ry1),
                             DT_RIGHT,
                         );
@@ -1298,6 +1648,7 @@ fn run_shot(
     pinned: bool,
     shown: [bool; 3],
     lang: Lang,
+    font_face: &str,
 ) -> i32 {
     let active = shown_indices(shown);
     let snapshot = fetch_selected(shown[0], shown[1], shown[2]);
@@ -1315,8 +1666,11 @@ fn run_shot(
         true,
         pinned,
         false,
+        false,
+        false,
         shown,
         lang,
+        font_face,
     );
     if save_bmp_24(&surface, path).is_ok() {
         0
@@ -1939,16 +2293,28 @@ struct SharedState {
     loading: bool,
 }
 
+#[derive(Clone, Copy)]
+struct ResizeDrag {
+    start_cursor: POINT,
+    origin_x: i32,
+    origin_y: i32,
+    start_zoom: f32,
+    work_rect: RECT,
+}
+
 struct AppState {
     shared: Arc<Mutex<SharedState>>,
     config: WidgetConfig,
     theme: ThemeKind,
     theme_override: Option<ThemeKind>,
-    scale: f32,
+    dpi_scale: f32,
     pos_override: Option<(i32, i32)>,
     visible: bool,
     menu_open: bool,
     pin_hovered: bool,
+    reload_hovered: bool,
+    grip_hovered: bool,
+    resizing: Option<ResizeDrag>,
     last_blur_hide: Option<Instant>,
     suppress_next_lbuttonup: bool,
     tray_icon: isize,
@@ -1957,6 +2323,39 @@ struct AppState {
     recovery: RecoveryTracker,
     refresh_pending: bool,
     lang: Lang,
+    font: &'static str,
+    installed_fonts: Vec<&'static str>,
+}
+
+impl AppState {
+    fn eff_scale(&self) -> f32 {
+        self.dpi_scale * self.config.zoom
+    }
+}
+
+fn clamp_to_rect(x: i32, y: i32, win_w: i32, win_h: i32, bounds: RECT) -> (i32, i32) {
+    let bw = (bounds.right - bounds.left).max(0);
+    let bh = (bounds.bottom - bounds.top).max(0);
+    let max_x = bounds.left + bw - win_w.min(bw);
+    let max_y = bounds.top + bh - win_h.min(bh);
+    (x.clamp(bounds.left, max_x), y.clamp(bounds.top, max_y))
+}
+
+fn drag_resize_zoom(start_zoom: f32, dpi_scale: f32, card_h: f32, dx: i32, dy: i32) -> f32 {
+    let base_w = (CARD_W * dpi_scale).max(1.0);
+    let base_h = (card_h * dpi_scale).max(1.0);
+    let z_w = (base_w * start_zoom + dx as f32) / base_w;
+    let z_h = (base_h * start_zoom + dy as f32) / base_h;
+    clamp_zoom((z_w + z_h) * 0.5)
+}
+
+fn cap_zoom_to_work(zoom: f32, dpi_scale: f32, card_h: f32, work: RECT) -> f32 {
+    let z = clamp_zoom(zoom);
+    let avail_w = (work.right - work.left).max(1) as f32;
+    let avail_h = (work.bottom - work.top).max(1) as f32;
+    let max_zw = avail_w / (CARD_W * dpi_scale).max(1.0);
+    let max_zh = avail_h / (card_h * dpi_scale).max(1.0);
+    z.min(max_zw).min(max_zh).max(ZOOM_MIN)
 }
 
 static APP: Mutex<Option<AppState>> = Mutex::new(None);
@@ -2108,7 +2507,7 @@ fn monitor_info_and_scale(anchor: POINT) -> (MONITORINFO, f32) {
 }
 
 fn show_card(hwnd: HWND, from_click: bool) {
-    let (pinned, pos_override, saved_pos, theme, shown_count) = {
+    let (pinned, pos_override, saved_pos, theme, shown_count, zoom) = {
         let Ok(guard) = APP.lock() else {
             return;
         };
@@ -2121,51 +2520,51 @@ fn show_card(hwnd: HWND, from_click: bool) {
             (state.config.x, state.config.y),
             state.theme,
             state.config.shown_count(),
+            state.config.zoom,
         )
     };
     let card_h = card_height(shown_count);
 
-    let (x, y, scale) = if let Some((px, py)) = pos_override {
-        let (_, sc) = monitor_info_and_scale(POINT { x: px, y: py });
-        let win_w = (CARD_W * sc).round() as i32;
-        let win_h = (card_h * sc).round() as i32;
+    let (x, y, dpi_scale, eff_zoom) = if let Some((px, py)) = pos_override {
+        let (mi, sc) = monitor_info_and_scale(POINT { x: px, y: py });
+        let z = cap_zoom_to_work(zoom, sc, card_h, mi.rcWork);
+        let eff = sc * z;
+        let win_w = (CARD_W * eff).round() as i32;
+        let win_h = (card_h * eff).round() as i32;
         let (cx, cy) = clamp_position(px, py, win_w, win_h);
-        (cx, cy, sc)
-    } else if pinned {
-        if let (Some(sx), Some(sy)) = saved_pos {
-            let (_, sc) = monitor_info_and_scale(POINT { x: sx, y: sy });
-            let win_w = (CARD_W * sc).round() as i32;
-            let win_h = (card_h * sc).round() as i32;
-            let (cx, cy) = clamp_position(sx, sy, win_w, win_h);
-            (cx, cy, sc)
-        } else {
-            let anchor = tray_anchor_point(hwnd, from_click);
-            let (mi, sc) = monitor_info_and_scale(anchor);
-            let win_w = (CARD_W * sc).round() as i32;
-            let win_h = (card_h * sc).round() as i32;
-            let (cx, cy) = tray_corner_pos(mi.rcMonitor, mi.rcWork, win_w, win_h, sc);
-            (cx, cy, sc)
-        }
+        (cx, cy, sc, z)
+    } else if let (Some(sx), Some(sy)) = saved_pos {
+        let (mi, sc) = monitor_info_and_scale(POINT { x: sx, y: sy });
+        let z = cap_zoom_to_work(zoom, sc, card_h, mi.rcWork);
+        let eff = sc * z;
+        let win_w = (CARD_W * eff).round() as i32;
+        let win_h = (card_h * eff).round() as i32;
+        let (cx, cy) = clamp_to_rect(sx, sy, win_w, win_h, mi.rcWork);
+        (cx, cy, sc, z)
     } else {
         let anchor = tray_anchor_point(hwnd, from_click);
         let (mi, sc) = monitor_info_and_scale(anchor);
-        let win_w = (CARD_W * sc).round() as i32;
-        let win_h = (card_h * sc).round() as i32;
-        let (cx, cy) = tray_corner_pos(mi.rcMonitor, mi.rcWork, win_w, win_h, sc);
-        (cx, cy, sc)
+        let z = cap_zoom_to_work(zoom, sc, card_h, mi.rcWork);
+        let eff = sc * z;
+        let win_w = (CARD_W * eff).round() as i32;
+        let win_h = (card_h * eff).round() as i32;
+        let (cx, cy) = tray_corner_pos(mi.rcMonitor, mi.rcWork, win_w, win_h, eff);
+        (cx, cy, sc, z)
     };
 
     if let Ok(mut guard) = APP.lock() {
         if let Some(state) = guard.as_mut() {
-            state.scale = scale;
+            state.dpi_scale = dpi_scale;
+            state.config.zoom = eff_zoom;
             state.visible = true;
             state.last_blur_hide = None;
             state.suppress_next_lbuttonup = false;
         }
     }
 
-    let win_w = (CARD_W * scale).round() as i32;
-    let win_h = (card_h * scale).round() as i32;
+    let eff = dpi_scale * eff_zoom;
+    let win_w = (CARD_W * eff).round() as i32;
+    let win_h = (card_h * eff).round() as i32;
     apply_dwm_style(hwnd, theme);
     apply_window_mode(hwnd, pinned);
     unsafe {
@@ -2187,12 +2586,130 @@ fn hide_card(hwnd: HWND, from_blur: bool) {
         if let Some(state) = guard.as_mut() {
             state.visible = false;
             state.pin_hovered = false;
+            state.reload_hovered = false;
+            state.grip_hovered = false;
+            state.resizing = None;
             state.last_blur_hide = if from_blur { Some(Instant::now()) } else { None };
         }
     }
     unsafe {
         KillTimer(hwnd, TIMER_TICK);
         ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+fn apply_zoom(hwnd: HWND, new_zoom: f32) {
+    let z = round_zoom(new_zoom);
+    let (visible, dpi_scale, shown_count, pinned) = {
+        let Ok(mut guard) = APP.lock() else {
+            return;
+        };
+        let Some(state) = guard.as_mut() else {
+            return;
+        };
+        state.config.zoom = z;
+        let _ = state.config.save();
+        (
+            state.visible,
+            state.dpi_scale,
+            state.config.shown_count(),
+            state.config.pinned,
+        )
+    };
+    if !visible {
+        return;
+    }
+
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    unsafe {
+        GetWindowRect(hwnd, &mut rect);
+    }
+    let card_h = card_height(shown_count);
+    let anchor = POINT {
+        x: (rect.left + rect.right) / 2,
+        y: (rect.top + rect.bottom) / 2,
+    };
+    let (mi, mon_dpi) = monitor_info_and_scale(anchor);
+    let dpi = if mon_dpi > 0.0 { mon_dpi } else { dpi_scale };
+    let capped_z = cap_zoom_to_work(z, dpi, card_h, mi.rcWork);
+    let eff = dpi * capped_z;
+    let win_w = (CARD_W * eff).round() as i32;
+    let win_h = (card_h * eff).round() as i32;
+    let (nx, ny) = clamp_to_rect(rect.left, rect.top, win_w, win_h, mi.rcWork);
+    if let Ok(mut guard) = APP.lock() {
+        if let Some(state) = guard.as_mut() {
+            state.dpi_scale = dpi;
+            state.config.zoom = round_zoom(capped_z);
+            if nx != rect.left || ny != rect.top {
+                state.config.x = Some(nx);
+                state.config.y = Some(ny);
+            }
+            let _ = state.config.save();
+        }
+    }
+    unsafe {
+        SetWindowPos(hwnd, HWND_TOPMOST, nx, ny, win_w, win_h, SWP_NOACTIVATE);
+        InvalidateRect(hwnd, std::ptr::null(), 0);
+        if !pinned {
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+fn apply_font(hwnd: HWND, font_name: &'static str) {
+    let visible = {
+        let Ok(mut guard) = APP.lock() else {
+            return;
+        };
+        let Some(state) = guard.as_mut() else {
+            return;
+        };
+        state.font = font_name;
+        state.config.font = Some(font_name.to_string());
+        let _ = state.config.save();
+        state.visible
+    };
+    if visible {
+        unsafe {
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+        }
+    }
+}
+
+fn finish_resize(hwnd: HWND) {
+    let had_resize = APP
+        .lock()
+        .ok()
+        .and_then(|mut g| g.as_mut().map(|s| s.resizing.take().is_some()))
+        .unwrap_or(false);
+    if !had_resize {
+        return;
+    }
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let got_rect = unsafe { GetWindowRect(hwnd, &mut rect) } != 0;
+    if let Ok(mut guard) = APP.lock() {
+        if let Some(state) = guard.as_mut() {
+            state.config.zoom = round_zoom(state.config.zoom);
+            if got_rect {
+                state.config.x = Some(rect.left);
+                state.config.y = Some(rect.top);
+            }
+            let _ = state.config.save();
+        }
+    }
+    unsafe {
+        ReleaseCapture();
+        InvalidateRect(hwnd, std::ptr::null(), 0);
     }
 }
 
@@ -2271,7 +2788,7 @@ fn toggle_tool_visibility(hwnd: HWND, idx: usize, from_tray: bool) {
             state.visible,
             state.config.pinned,
             state.pos_override,
-            state.scale,
+            state.eff_scale(),
             snap_opt,
         )
     };
@@ -2358,7 +2875,20 @@ fn paint_window(hwnd: HWND) {
         return;
     }
 
-    let (visible, snapshot, loading, theme, scale, pinned, pin_hovered, shown, lang) = {
+    let (
+        visible,
+        snapshot,
+        loading,
+        theme,
+        scale,
+        pinned,
+        pin_hovered,
+        reload_hovered,
+        grip_hovered,
+        shown,
+        lang,
+        font_face,
+    ) = {
         let Ok(guard) = APP.lock() else {
             unsafe { EndPaint(hwnd, &ps) };
             return;
@@ -2380,11 +2910,14 @@ fn paint_window(hwnd: HWND) {
             s.snapshot.clone(),
             s.loading,
             state.theme,
-            state.scale,
+            state.eff_scale(),
             state.config.pinned,
             state.pin_hovered,
+            state.reload_hovered,
+            state.grip_hovered,
             state.config.shown_mask(),
             state.lang,
+            state.font,
         )
     };
 
@@ -2406,8 +2939,11 @@ fn paint_window(hwnd: HWND) {
             false,
             pinned,
             pin_hovered,
+            reload_hovered,
+            grip_hovered,
             shown,
             lang,
+            font_face,
         );
         unsafe {
             BitBlt(hdc, 0, 0, w, h, surface.hdc, 0, 0, SRCCOPY);
@@ -2419,7 +2955,7 @@ fn paint_window(hwnd: HWND) {
 }
 
 fn show_context_menu(hwnd: HWND, from_tray: bool) {
-    let (pinned, shown, notify_recovery, lang) = APP
+    let (pinned, shown, notify_recovery, lang, zoom, font, fonts) = APP
         .lock()
         .ok()
         .and_then(|g| {
@@ -2429,10 +2965,23 @@ fn show_context_menu(hwnd: HWND, from_tray: bool) {
                     s.config.shown_mask(),
                     s.config.notify_recovery,
                     s.lang,
+                    s.config.zoom,
+                    s.font,
+                    s.installed_fonts.clone(),
                 )
             })
         })
-        .unwrap_or((false, [true, true, true], true, Lang::En));
+        .unwrap_or_else(|| {
+            (
+                false,
+                [true, true, true],
+                true,
+                Lang::En,
+                1.0,
+                DEFAULT_FONT,
+                vec![DEFAULT_FONT],
+            )
+        });
     let shown_count = shown.into_iter().filter(|&v| v).count();
     let autostart = is_autostart_enabled();
 
@@ -2484,6 +3033,8 @@ fn show_context_menu(hwnd: HWND, from_tray: bool) {
         let s_lang_menu = wide("Language / Ngôn ngữ");
         let s_lang_en = wide("English");
         let s_lang_vi = wide("Tiếng Việt");
+        let s_size_menu = wide("Kích cỡ / Size");
+        let s_font_menu = wide("Phông chữ / Font");
         let s_autostart = wide(lbl_autostart);
         let s_quit = wide(lbl_quit);
 
@@ -2529,6 +3080,34 @@ fn show_context_menu(hwnd: HWND, from_tray: bool) {
                 s_lang_vi.as_ptr(),
             );
             AppendMenuW(menu, MF_POPUP, lang_sub as usize, s_lang_menu.as_ptr());
+        }
+        let size_sub = CreatePopupMenu();
+        if !size_sub.is_null() {
+            for &(id, preset, label) in ZOOM_PRESETS {
+                let s_lbl = wide(label);
+                let checked = (zoom - preset).abs() < 0.015;
+                AppendMenuW(
+                    size_sub,
+                    MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED },
+                    id as usize,
+                    s_lbl.as_ptr(),
+                );
+            }
+            AppendMenuW(menu, MF_POPUP, size_sub as usize, s_size_menu.as_ptr());
+        }
+        let font_sub = CreatePopupMenu();
+        if !font_sub.is_null() {
+            for (idx, &fname) in fonts.iter().enumerate() {
+                let s_lbl = wide(fname);
+                let checked = fname == font;
+                AppendMenuW(
+                    font_sub,
+                    MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED },
+                    (CMD_FONT_BASE + idx as u32) as usize,
+                    s_lbl.as_ptr(),
+                );
+            }
+            AppendMenuW(menu, MF_POPUP, font_sub as usize, s_font_menu.as_ptr());
         }
         AppendMenuW(
             menu,
@@ -2610,6 +3189,14 @@ fn show_context_menu(hwnd: HWND, from_tray: bool) {
                     InvalidateRect(hwnd, std::ptr::null(), 0);
                 }
             }
+        }
+        CMD_ZOOM_80 | CMD_ZOOM_100 | CMD_ZOOM_125 | CMD_ZOOM_150 | CMD_ZOOM_200 => {
+            if let Some(&(_, z, _)) = ZOOM_PRESETS.iter().find(|&&(id, _, _)| id == cmd) {
+                apply_zoom(hwnd, z);
+            }
+        }
+        id if id >= CMD_FONT_BASE && (id - CMD_FONT_BASE) < fonts.len() as u32 => {
+            apply_font(hwnd, fonts[(id - CMD_FONT_BASE) as usize]);
         }
         CMD_AUTOSTART => set_autostart(!autostart),
         CMD_QUIT => unsafe {
@@ -2703,6 +3290,7 @@ unsafe extern "system" fn wnd_proc(
         WM_ACTIVATE => {
             let active = (wparam & 0xFFFF) as u32;
             if active == WA_INACTIVE {
+                finish_resize(hwnd);
                 let should_hide = APP
                     .lock()
                     .ok()
@@ -2744,6 +3332,43 @@ unsafe extern "system" fn wnd_proc(
             }
         }
         WM_MOUSEMOVE => {
+            let resize_info = APP.lock().ok().and_then(|g| {
+                g.as_ref().and_then(|s| {
+                    s.resizing
+                        .map(|rd| (rd, s.dpi_scale, card_height(s.config.shown_count())))
+                })
+            });
+            if let Some((rd, dpi_scale, card_h)) = resize_info {
+                let mut pt = POINT { x: 0, y: 0 };
+                if GetCursorPos(&mut pt) != 0 {
+                    let dx = pt.x - rd.start_cursor.x;
+                    let dy = pt.y - rd.start_cursor.y;
+                    let raw_z = drag_resize_zoom(rd.start_zoom, dpi_scale, card_h, dx, dy);
+                    let new_z = cap_zoom_to_work(raw_z, dpi_scale, card_h, rd.work_rect);
+                    let eff = dpi_scale * new_z;
+                    let new_w = (CARD_W * eff).round() as i32;
+                    let new_h = (card_h * eff).round() as i32;
+                    let (nx, ny) =
+                        clamp_to_rect(rd.origin_x, rd.origin_y, new_w, new_h, rd.work_rect);
+                    let changed = APP
+                        .lock()
+                        .ok()
+                        .and_then(|mut g| {
+                            g.as_mut().map(|s| {
+                                let c = (s.config.zoom - new_z).abs() > 0.002;
+                                s.config.zoom = new_z;
+                                c
+                            })
+                        })
+                        .unwrap_or(false);
+                    if changed {
+                        SetWindowPos(hwnd, HWND_TOPMOST, nx, ny, new_w, new_h, SWP_NOACTIVATE);
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                    }
+                }
+                return 0;
+            }
+
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let (changed, visible) = {
@@ -2753,11 +3378,18 @@ unsafe extern "system" fn wnd_proc(
                 let Some(state) = guard.as_mut() else {
                     return 0;
                 };
-                let over = state.visible && pin_hit_test(x, y, state.scale);
-                let changed = over != state.pin_hovered;
-                if changed {
-                    state.pin_hovered = over;
-                }
+                let eff = state.eff_scale();
+                let card_h = card_height(state.config.shown_count());
+                let over_pin = state.visible && pin_hit_test(x, y, eff);
+                let over_reload = state.visible && reload_hit_test(x, y, eff);
+                let over_grip =
+                    state.visible && !state.config.pinned && grip_hit_test(x, y, card_h, eff);
+                let changed = over_pin != state.pin_hovered
+                    || over_reload != state.reload_hovered
+                    || over_grip != state.grip_hovered;
+                state.pin_hovered = over_pin;
+                state.reload_hovered = over_reload;
+                state.grip_hovered = over_grip;
                 (changed, state.visible)
             };
             if visible {
@@ -2780,8 +3412,10 @@ unsafe extern "system" fn wnd_proc(
                 .ok()
                 .and_then(|mut g| {
                     g.as_mut().map(|s| {
-                        let c = s.pin_hovered;
+                        let c = s.pin_hovered || s.reload_hovered || s.grip_hovered;
                         s.pin_hovered = false;
+                        s.reload_hovered = false;
+                        s.grip_hovered = false;
                         c
                     })
                 })
@@ -2792,35 +3426,109 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_SETCURSOR => {
-            let hovered = APP
+            enum CursorKind {
+                Default,
+                Hand,
+                Resize,
+            }
+            let kind = APP
                 .lock()
                 .ok()
-                .and_then(|g| g.as_ref().map(|s| s.visible && s.pin_hovered))
-                .unwrap_or(false);
-            if hovered {
-                SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_HAND));
-                1
-            } else {
-                DefWindowProcW(hwnd, msg, wparam, lparam)
+                .and_then(|g| {
+                    g.as_ref().map(|s| {
+                        if !s.visible {
+                            return CursorKind::Default;
+                        }
+                        if s.resizing.is_some() || (!s.config.pinned && s.grip_hovered) {
+                            return CursorKind::Resize;
+                        }
+                        if s.pin_hovered {
+                            return CursorKind::Hand;
+                        }
+                        if s.reload_hovered {
+                            let loading = s.shared.lock().map(|sh| sh.loading).unwrap_or(false);
+                            if !loading {
+                                return CursorKind::Hand;
+                            }
+                        }
+                        CursorKind::Default
+                    })
+                })
+                .unwrap_or(CursorKind::Default);
+            match kind {
+                CursorKind::Resize => {
+                    SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_SIZENWSE));
+                    1
+                }
+                CursorKind::Hand => {
+                    SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_HAND));
+                    1
+                }
+                CursorKind::Default => DefWindowProcW(hwnd, msg, wparam, lparam),
             }
         }
         WM_LBUTTONDOWN => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-            let (hit_pin, pinned) = APP
+            let (hit_pin, hit_reload, hit_grip, loading, pinned, start_zoom) = APP
                 .lock()
                 .ok()
                 .and_then(|g| {
-                    g.as_ref()
-                        .map(|s| (pin_hit_test(x, y, s.scale), s.config.pinned))
+                    g.as_ref().map(|s| {
+                        let eff = s.eff_scale();
+                        let card_h = card_height(s.config.shown_count());
+                        let loading = s.shared.lock().map(|sh| sh.loading).unwrap_or(false);
+                        (
+                            pin_hit_test(x, y, eff),
+                            reload_hit_test(x, y, eff),
+                            grip_hit_test(x, y, card_h, eff),
+                            loading,
+                            s.config.pinned,
+                            s.config.zoom,
+                        )
+                    })
                 })
-                .unwrap_or((false, false));
+                .unwrap_or((false, false, false, false, false, 1.0));
             if hit_pin {
                 toggle_pin(hwnd, false);
-            } else if pinned {
+            } else if hit_reload {
+                if !loading {
+                    trigger_refresh(hwnd);
+                }
+            } else if !pinned && hit_grip {
+                let mut cursor = POINT { x: 0, y: 0 };
+                let mut rect = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                if GetCursorPos(&mut cursor) != 0 && GetWindowRect(hwnd, &mut rect) != 0 {
+                    let (mi, _) = monitor_info_and_scale(POINT {
+                        x: (rect.left + rect.right) / 2,
+                        y: (rect.top + rect.bottom) / 2,
+                    });
+                    if let Ok(mut guard) = APP.lock() {
+                        if let Some(state) = guard.as_mut() {
+                            state.resizing = Some(ResizeDrag {
+                                start_cursor: cursor,
+                                origin_x: rect.left,
+                                origin_y: rect.top,
+                                start_zoom,
+                                work_rect: mi.rcWork,
+                            });
+                        }
+                    }
+                    SetCapture(hwnd);
+                }
+            } else if !pinned {
                 ReleaseCapture();
                 SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
             }
+            0
+        }
+        WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            finish_resize(hwnd);
             0
         }
         WM_EXITSIZEMOVE => {
@@ -2833,11 +3541,9 @@ unsafe extern "system" fn wnd_proc(
             if GetWindowRect(hwnd, &mut rect) != 0 {
                 if let Ok(mut guard) = APP.lock() {
                     if let Some(state) = guard.as_mut() {
-                        if state.config.pinned {
-                            state.config.x = Some(rect.left);
-                            state.config.y = Some(rect.top);
-                            let _ = state.config.save();
-                        }
+                        state.config.x = Some(rect.left);
+                        state.config.y = Some(rect.top);
+                        let _ = state.config.save();
                     }
                 }
             }
@@ -2867,21 +3573,22 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_DPICHANGED => {
             let new_dpi = (wparam & 0xFFFF) as f32;
-            let new_scale = (new_dpi / 96.0).clamp(0.75, 4.0);
-            let (visible, shown_count) = APP
+            let new_dpi_scale = (new_dpi / 96.0).clamp(0.75, 4.0);
+            let (visible, shown_count, zoom) = APP
                 .lock()
                 .ok()
                 .and_then(|mut g| {
                     g.as_mut().map(|state| {
-                        state.scale = new_scale;
-                        (state.visible, state.config.shown_count())
+                        state.dpi_scale = new_dpi_scale;
+                        (state.visible, state.config.shown_count(), state.config.zoom)
                     })
                 })
-                .unwrap_or((false, 3));
+                .unwrap_or((false, 3, 1.0));
             if visible {
                 let suggested = &*(lparam as *const RECT);
-                let w = (CARD_W * new_scale).round() as i32;
-                let h = (card_height(shown_count) * new_scale).round() as i32;
+                let eff = new_dpi_scale * zoom;
+                let w = (CARD_W * eff).round() as i32;
+                let h = (card_height(shown_count) * eff).round() as i32;
                 SetWindowPos(
                     hwnd,
                     std::ptr::null_mut(),
@@ -3051,10 +3758,13 @@ fn run_widget(args: CliArgs) -> i32 {
 
         let config = WidgetConfig::load();
         let lang = resolve_lang(args.lang, &config);
+        let fonts = installed_fonts();
+        let font = resolve_font(args.font, &config, &fonts);
         let dpi = GetDpiForSystem().max(96) as f32;
-        let scale = dpi / 96.0;
-        let win_w = (CARD_W * scale).round() as i32;
-        let win_h = (card_height(config.shown_count()) * scale).round() as i32;
+        let dpi_scale = dpi / 96.0;
+        let eff_scale = dpi_scale * config.zoom;
+        let win_w = (CARD_W * eff_scale).round() as i32;
+        let win_h = (card_height(config.shown_count()) * eff_scale).round() as i32;
         let theme = args.theme.unwrap_or_else(detect_system_theme);
         let start_pinned = config.pinned;
         let msg_taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
@@ -3068,11 +3778,14 @@ fn run_widget(args: CliArgs) -> i32 {
                 config,
                 theme,
                 theme_override: args.theme,
-                scale,
+                dpi_scale,
                 pos_override: args.pos,
                 visible: false,
                 menu_open: false,
                 pin_hovered: false,
+                reload_hovered: false,
+                grip_hovered: false,
+                resizing: None,
                 last_blur_hide: None,
                 suppress_next_lbuttonup: false,
                 tray_icon: 0,
@@ -3081,6 +3794,8 @@ fn run_widget(args: CliArgs) -> i32 {
                 recovery: RecoveryTracker::default(),
                 refresh_pending: false,
                 lang,
+                font,
+                installed_fonts: fonts,
             });
         }
 
@@ -3164,7 +3879,10 @@ fn main() {
         let lang = resolve_lang(args.lang, &cfg);
         let theme = args.theme.unwrap_or_else(detect_system_theme);
         let scale = args.scale.unwrap_or(1.0);
-        run_shot(&path, theme, scale, args.pinned, shown, lang)
+        let zoom = args.zoom.unwrap_or(cfg.zoom);
+        let fonts = installed_fonts();
+        let font = resolve_font(args.font, &cfg, &fonts);
+        run_shot(&path, theme, scale * zoom, args.pinned, shown, lang, font)
     } else {
         run_widget(args)
     };
@@ -3174,6 +3892,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quota_widget::store::ZOOM_MAX;
 
     fn mk_tool(name: &'static str, status: ToolStatus, five_hour: Option<u8>) -> ToolQuota {
         ToolQuota {
@@ -3542,6 +4261,87 @@ mod tests {
         assert!(pin_hit_test(389, 44, 1.5));
         assert!(!pin_hit_test(359, 30, 1.5));
         assert!(!pin_hit_test(390, 30, 1.5));
+    }
+
+    #[test]
+    fn reload_button_hit_test_scales() {
+        assert!(reload_hit_test(216, 10, 1.0));
+        assert!(reload_hit_test(235, 29, 1.0));
+        assert!(!reload_hit_test(215, 15, 1.0));
+        assert!(!reload_hit_test(236, 15, 1.0));
+        assert!(!reload_hit_test(225, 9, 1.0));
+        assert!(!reload_hit_test(225, 30, 1.0));
+        // Must not overlap pin button.
+        assert!(!pin_hit_test(226, 20, 1.0));
+        assert!(!reload_hit_test(250, 20, 1.0));
+
+        assert!(reload_hit_test(324, 15, 1.5));
+        assert!(reload_hit_test(353, 44, 1.5));
+        assert!(!reload_hit_test(323, 30, 1.5));
+        assert!(!reload_hit_test(354, 30, 1.5));
+    }
+
+    #[test]
+    fn header_time_stays_readable_while_loading() {
+        let snap = QuotaSnapshot {
+            codex: mk_tool("codex", ToolStatus::Ok, Some(50)),
+            agy: mk_tool("agy", ToolStatus::Ok, Some(50)),
+            claude: mk_tool("claude", ToolStatus::Ok, Some(50)),
+            fetched_at: 1_798_444_779,
+        };
+        let idle = header_right_text(Some(&snap), false, Lang::En);
+        let busy = header_right_text(Some(&snap), true, Lang::En);
+        assert_eq!(busy, idle);
+        assert_ne!(busy, "Loading...");
+        assert_eq!(header_right_text(None, true, Lang::En), "Loading...");
+        assert_eq!(header_right_text(None, true, Lang::Vi), "Đang tải...");
+        assert_eq!(header_right_text(None, false, Lang::En), "--:--");
+    }
+
+    #[test]
+    fn grip_hit_test_scales() {
+        for count in 1..=3 {
+            let h = card_height(count);
+            assert!(grip_hit_test(275, (h - 1.0) as i32, h, 1.0));
+            assert!(grip_hit_test(260, (h - 16.0) as i32, h, 1.0));
+            assert!(!grip_hit_test(259, (h - 5.0) as i32, h, 1.0));
+            assert!(!grip_hit_test(270, (h - 17.0) as i32, h, 1.0));
+        }
+        let h3 = card_height(3);
+        assert!(grip_hit_test(390, (h3 * 1.5 - 24.0) as i32, h3, 1.5));
+        assert!(!grip_hit_test(389, (h3 * 1.5 - 10.0) as i32, h3, 1.5));
+    }
+
+    #[test]
+    fn drag_resize_zoom_clamps_and_scales() {
+        let h = card_height(3);
+        assert!((drag_resize_zoom(1.0, 1.0, h, 0, 0) - 1.0).abs() < 0.001);
+        assert!(drag_resize_zoom(1.0, 1.0, h, 69, 61) > 1.2);
+        assert!(drag_resize_zoom(1.0, 1.0, h, -69, -61) < 0.85);
+        assert_eq!(drag_resize_zoom(1.0, 1.0, h, 1000, 1000), ZOOM_MAX);
+        assert_eq!(drag_resize_zoom(1.0, 1.0, h, -1000, -1000), ZOOM_MIN);
+    }
+
+    #[test]
+    fn clamp_to_rect_keeps_card_inside_screen() {
+        let bounds = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1032,
+        };
+        assert_eq!(clamp_to_rect(1800, 900, 276, 244, bounds), (1644, 788));
+        assert_eq!(clamp_to_rect(-50, -20, 276, 244, bounds), (0, 0));
+        assert_eq!(clamp_to_rect(500, 300, 276, 244, bounds), (500, 300));
+    }
+
+    #[test]
+    fn installed_fonts_returns_non_empty_valid_choices() {
+        let list = installed_fonts();
+        assert!(!list.is_empty());
+        for f in list {
+            assert!(FONT_CHOICES.contains(&f));
+        }
     }
 
     #[test]
